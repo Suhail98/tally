@@ -14,7 +14,7 @@ This page is the short version you keep next to your code.
 | This repo | Click **Use this template** → create **your own public repo** called `tally`. |
 | A VM account | `ssh studentNN@104.211.54.65`, a VM for this project only (same username + password as Sessions 9-13). Your own rootless Docker. |
 | One port | `81NN` (student01 = 8101 ... student15 = 8115). Also in `~/.lab.env` as `APP_PORT`. |
-| A checker | `tally-check` on the VM: the same script the instructor grades with. |
+| A checker | `tally-check` on the VM: the same script the instructor grades with. It checks your running stack and database (scored), then pre-reviews your repo and pipeline (not scored). |
 
 ## What you build
 
@@ -39,22 +39,23 @@ SUBMISSION.md                   EXACT name: your hand-in (template at the bottom
 
 ## The checklist
 
-`tally-check` IDs are in brackets: run it on the VM as often as you like.
+`tally-check` IDs are in brackets: run it on the VM as often as you like. F/H/L/C/B/D are scored;
+R/P are the pre-review (no points, it shows what the instructor's review will find).
 
 **1. Containers**
-- [ ] api image: pinned base (no `latest`), non-root user [C4], HEALTHCHECK, `.dockerignore`, no pip/build tools in the final image
+- [ ] api image: pinned base (no `latest`), non-root user [C4], HEALTHCHECK, `.dockerignore`, no pip/build tools in the final image [R1]
 - [ ] web image: pinned nginx + the files in `web/` + your config
-- [ ] no secret in any image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys [C11]
+- [ ] no secret in any image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys [C11] [R1]
 - [ ] images tagged with the commit SHA [C12], labelled `org.opencontainers.image.source` + `.revision` [D2], api built with `GIT_SHA` [D1]
 
 **2. The stack (`compose.yaml`)**
 - [ ] services `web`, `api`, `db` running [C1], all with healthchecks and healthy [C2]; start order via `depends_on: condition: service_healthy`
 - [ ] only `web` publishes a port, and only yours: `81NN:443` [C3]
-- [ ] two networks: web+api, api+db (internal). nginx cannot reach the database [C9]
-- [ ] database on a **named** volume: polls survive `docker compose down` + `up` [C8]
-- [ ] every service: memory + pids limit [C6], `restart: unless-stopped` [C7], log rotation [C10]
+- [ ] two networks: web+api, api+db (`internal: true`). nginx cannot reach the database [C9], the database cannot reach out [B1]
+- [ ] database on a **named** volume: polls survive a restart, a deploy, `docker compose down` + `up` [C8] [B3]
+- [ ] every service: memory + pids limit, 512 MB in total [C6], `restart: unless-stopped` [C7], log rotation [C10]
 - [ ] api locked down: `read_only`, `cap_drop: [ALL]`, `no-new-privileges` [C5]
-- [ ] secrets in `~/tally/.env` on the VM (`chmod 600`), never in git
+- [ ] secrets in `~/tally/.env` on the VM (`chmod 600`): a long random DB password [B2], never in git or in compose.yaml [R2]
 
 **3. The front door (nginx)**
 - [ ] TLS on your port [F1]. Self-signed cert made on the VM: the key is never in git or an image
@@ -66,24 +67,62 @@ SUBMISSION.md                   EXACT name: your hand-in (template at the bottom
 - [ ] gzip for text [L4], cache headers on static files [L5]
 
 **4. The pipeline (GitHub Actions)**
-- [ ] every PR and push: `pytest`, gitleaks (full history), semgrep, Trivy fs, build both images, Trivy image scan (fixable HIGH/CRITICAL fail the build)
-- [ ] a failing gate stops the pipeline: no `|| true`, no `continue-on-error`, no `--exit-code 0` on a gate
-- [ ] only pushes to `main` deploy, and they deploy the **exact images that were scanned** (registry or image tarball, never a rebuild on the VM)
-- [ ] SSH with a **key** (not your password) and a **pinned host key** (no `StrictHostKeyChecking=no`, no `accept-new`)
-- [ ] after deploying, the job proves it: health 200 **and** live `/api/version` commit = the commit being deployed, or the job fails
-- [ ] third-party actions pinned to a full commit SHA; `permissions:` least privilege; secrets only in GitHub Secrets
-- [ ] what runs on the VM is the latest `main` [D3]
+- [ ] every PR and push: `pytest`, gitleaks (full history), semgrep, Trivy fs, build both images, Trivy image scan (fixable HIGH/CRITICAL fail the build) [P1-P6]
+- [ ] a failing gate stops the pipeline: no `|| true`, no `continue-on-error`, no `--exit-code 0` on a gate [P7]
+- [ ] only pushes to `main` deploy, after every gate, and they deploy the **exact images that were scanned** (registry or image tarball, never a rebuild on the VM) [P8]
+- [ ] SSH with a **key** (not your password) and a **pinned host key** (no `StrictHostKeyChecking=no`, no `accept-new`, no `ssh-keyscan` in the job) [P9]
+- [ ] after deploying, the job proves it: health 200 **and** live `/api/version` commit = the commit being deployed, or the job fails [P10]
+- [ ] third-party actions pinned to a full commit SHA; `permissions:` least privilege; secrets only in GitHub Secrets [P11]
+- [ ] what runs on the VM is the latest `main` [D3], and the last run on main is green [P12]
 
 **5. Operations**
-- [ ] `docs/RUNBOOK.md`: first-time VM setup, how a deploy works, roll back, rotate `ADMIN_TOKEN` and the DB password, back up + restore the database
+- [ ] `docs/RUNBOOK.md`: first-time VM setup, how a deploy works, roll back, rotate `ADMIN_TOKEN` and the DB password, back up + restore the database [R4]
+- [ ] a real `pg_dump` in `~/backups` (folder `chmod 700`), under 7 days old, and one restore tried [B4]
+- [ ] no secret anywhere in your git history [R5]; `SUBMISSION.md` filled in [R6]
 - [ ] survives a VM reboot with no help from you (the instructor may reboot on grading day)
 - [ ] your deploy prunes old images: the disk is shared [D4]
+
+## Cheat sheet: Compose + PostgreSQL
+
+Copy-paste versions of the brief's sections 7 and 8 (run them next to `compose.yaml`; on the VM, add the
+`--env-file` options your deploy uses).
+
+```bash
+docker compose up -d --wait            # create/update everything, wait until healthy
+docker compose ps                      # status, health, ports
+docker compose logs -f api             # follow one service
+docker compose restart db              # restart one service (data stays)
+docker compose down                    # remove containers + networks (data stays)
+docker compose down -v                 # ...AND the volumes: the database is gone
+docker compose config                  # the file after ${VARS} (prints secrets: no screenshots)
+
+# look inside the database
+docker compose exec db psql -U tally -d tally -c 'select id, question, created_at from polls'
+
+# back up (tally-check B4 looks in ~/backups)
+mkdir -p ~/backups && chmod 700 ~/backups
+docker compose exec -T db pg_dump -U tally -d tally --clean --if-exists \
+  | gzip > ~/backups/tally-$(date +%F-%H%M).sql.gz
+
+# restore one (replaces the tables)
+gunzip -c ~/backups/<file>.sql.gz \
+  | docker compose exec -T db psql -U tally -d tally -v ON_ERROR_STOP=1 -q >/dev/null
+
+# tally-check
+tally-check --repo https://github.com/<you>/tally     # until your image carries its source label
+tally-check --review-only --repo https://github.com/<you>/tally   # only the repo + pipeline pre-review
+tally-check --branch my-branch                        # pre-review a branch before you merge it
+```
+
+The database password is read **once**, when the volume is empty. To change it: first inside the database
+(`docker compose exec db psql -U tally -d tally`, then `\password tally`), then the same value in `.env`,
+then `docker compose up -d --wait`.
 
 ## Rules of the shared VM (short version)
 
 1. **Your account, your port.** Publish nothing but `81NN`. Never touch another student's account, files, containers or app.
 2. **Budget:** memory limits of your three services add up to **512 MB at most**. Images under 3 GB.
-3. **Build in CI, not on the VM.** It has 2 vCPUs for everyone. Deploys pull ready-made images.
+3. **Build in CI, not on the VM.** It has 4 vCPUs for everyone. Deploys pull ready-made images.
 4. **Secrets:** `.env` stays `chmod 600`. A secret that reaches git is burned: rotate it, then clean up.
 5. **No scanning, flooding or load-testing** of anything but your own port (`tally-check` included).
 
@@ -94,7 +133,7 @@ SUBMISSION.md                   EXACT name: your hand-in (template at the bottom
 - VM user / port: studentNN / 81NN
 - Live: https://104.211.54.65:81NN
 - Last green pipeline run that deployed: <link>
-- tally-check score: NN/33 (paste the full output below)
+- tally-check score: NN/37 (paste the full output below)
 
 ## Reflection (150 words max each)
 1. Draw the path of one vote from a phone to the database. Name every hop and port.

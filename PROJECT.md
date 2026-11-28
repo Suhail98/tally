@@ -12,7 +12,7 @@ This page is the short version you keep next to your code.
 | | |
 |---|---|
 | This repo | Click **Use this template** → create **your own public repo** called `tally`. |
-| A VM account | `ssh studentNN@172.213.4.42` (your Session 9-13 login). Your own rootless Docker. |
+| A VM account | `ssh studentNN@104.211.54.65`, a VM for this project only (same username + password as Sessions 9-13). Your own rootless Docker. |
 | One port | `81NN` (student01 = 8101 ... student15 = 8115). Also in `~/.lab.env` as `APP_PORT`. |
 | A checker | `tally-check` on the VM: the same script the instructor grades with. |
 
@@ -92,7 +92,7 @@ SUBMISSION.md                   EXACT name: your hand-in (template at the bottom
 ```markdown
 # tally - <your name>
 - VM user / port: studentNN / 81NN
-- Live: https://172.213.4.42:81NN
+- Live: https://104.211.54.65:81NN
 - Last green pipeline run that deployed: <link>
 - tally-check score: NN/33 (paste the full output below)
 

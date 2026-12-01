@@ -31,7 +31,7 @@ You add these files (names are up to you unless marked **exact**):
 api/Dockerfile                  the api image
 nginx/Dockerfile                the web image: nginx + web/ + your config
 nginx/<your>.conf               the front door
-compose.yaml                    services named EXACTLY web, api, db
+deploy/deploy.sh                runs the containers, named EXACTLY db, api, web (plain docker run)
 .github/workflows/<name>.yml    the pipeline
 docs/RUNBOOK.md                 how to run, deploy, roll back, rotate secrets, back up
 SUBMISSION.md                   EXACT name: your hand-in (template at the bottom of this file)
@@ -48,14 +48,14 @@ R/P are the pre-review (no points, it shows what the instructor's review will fi
 - [ ] no secret in any image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys [C11] [R1]
 - [ ] images tagged with the commit SHA [C12], labelled `org.opencontainers.image.source` + `.revision` [D2], api built with `GIT_SHA` [D1]
 
-**2. The stack (`compose.yaml`)**
-- [ ] services `web`, `api`, `db` running [C1], all with healthchecks and healthy [C2]; start order via `depends_on: condition: service_healthy`
-- [ ] only `web` publishes a port, and only yours: `81NN:443` [C3]
-- [ ] two networks: web+api, api+db (`internal: true`). nginx cannot reach the database [C9], the database cannot reach out [B1]
-- [ ] database on a **named** volume: polls survive a restart, a deploy, `docker compose down` + `up` [C8] [B3]
-- [ ] every service: memory + pids limit, 512 MB in total [C6], `restart: unless-stopped` [C7], log rotation [C10]
-- [ ] api locked down: `read_only`, `cap_drop: [ALL]`, `no-new-privileges` [C5]
-- [ ] secrets in `~/tally/.env` on the VM (`chmod 600`): a long random DB password [B2], never in git or in compose.yaml [R2]
+**2. The stack (`deploy/deploy.sh`, plain `docker run`, no Compose)**
+- [ ] containers `web`, `api`, `db` running [C1], all with healthchecks and healthy [C2]; the script waits for each to be healthy before starting the next [R2]
+- [ ] only `web` publishes a port, and only yours: `-p 81NN:443` [C3]
+- [ ] two networks: `tally-front` (web+api), `tally-back` (api+db, `--internal`). nginx cannot reach the database [C9], the database cannot reach out [B1]
+- [ ] database on the **named** volume `tally-db-data`: polls survive a restart and a deploy [C8] [B3]
+- [ ] every container: `--memory` + `--pids-limit`, 512 MB in total [C6], `--restart unless-stopped` [C7], `--log-opt max-size` [C10]
+- [ ] api locked down: `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true` [C5]
+- [ ] secrets in `~/tally/.env` on the VM (`chmod 600`): a long random DB password [B2]; containers get them with `--env-file`, never `-e` [R2]; never in git
 
 **3. The front door (nginx)**
 - [ ] TLS on your port [F1]. Self-signed cert made on the VM: the key is never in git or an image
@@ -82,31 +82,29 @@ R/P are the pre-review (no points, it shows what the instructor's review will fi
 - [ ] survives a VM reboot with no help from you (the instructor may reboot on grading day)
 - [ ] your deploy prunes old images: the disk is shared [D4]
 
-## Cheat sheet: Compose + PostgreSQL
+## Cheat sheet: containers + PostgreSQL
 
-Copy-paste versions of the brief's sections 7 and 8 (run them next to `compose.yaml`; on the VM, add the
-`--env-file` options your deploy uses).
+Copy-paste versions of the brief's sections 7 and 8. No Docker Compose: plain `docker`.
 
 ```bash
-docker compose up -d --wait            # create/update everything, wait until healthy
-docker compose ps                      # status, health, ports
-docker compose logs -f api             # follow one service
-docker compose restart db              # restart one service (data stays)
-docker compose down                    # remove containers + networks (data stays)
-docker compose down -v                 # ...AND the volumes: the database is gone
-docker compose config                  # the file after ${VARS} (prints secrets: no screenshots)
+docker ps                               # names, health, ports
+docker logs -f api                      # follow one container's log
+docker restart db                       # restart one container (data stays in tally-db-data)
+docker inspect -f '{{.State.Health.Status}}' api      # healthy / starting / unhealthy
+docker network inspect tally-back       # who is on the internal network
+# never: docker volume rm tally-db-data, docker system prune --volumes (that IS your database)
 
 # look inside the database
-docker compose exec db psql -U tally -d tally -c 'select id, question, created_at from polls'
+docker exec -it db psql -U tally -d tally -c 'select id, question, created_at from polls'
 
 # back up (tally-check B4 looks in ~/backups)
 mkdir -p ~/backups && chmod 700 ~/backups
-docker compose exec -T db pg_dump -U tally -d tally --clean --if-exists \
+docker exec db pg_dump -U tally -d tally --clean --if-exists \
   | gzip > ~/backups/tally-$(date +%F-%H%M).sql.gz
 
 # restore one (replaces the tables)
 gunzip -c ~/backups/<file>.sql.gz \
-  | docker compose exec -T db psql -U tally -d tally -v ON_ERROR_STOP=1 -q >/dev/null
+  | docker exec -i db psql -U tally -d tally -v ON_ERROR_STOP=1 -q >/dev/null
 
 # tally-check
 tally-check --repo https://github.com/<you>/tally     # until your image carries its source label
@@ -115,8 +113,8 @@ tally-check --branch my-branch                        # pre-review a branch befo
 ```
 
 The database password is read **once**, when the volume is empty. To change it: first inside the database
-(`docker compose exec db psql -U tally -d tally`, then `\password tally`), then the same value in `.env`,
-then `docker compose up -d --wait`.
+(`docker exec -it db psql -U tally -d tally`, then `\password tally`), then the same value in `.env`, then run
+your deploy script again (it rewrites `api.env` and recreates the api).
 
 ## Rules of the shared VM (short version)
 

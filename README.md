@@ -68,7 +68,7 @@ Everything is configured with environment variables.
 | `DOCS_ENABLED` | no | `true` | Serves the interactive API docs at `/api/docs` and `/api/openapi.json`. |
 | `DB_CONNECT_RETRIES` | no | `30` | At start-up the API waits up to this many seconds for PostgreSQL before giving up. |
 
-Secrets can also be read from files (Docker/Compose secrets): set `ADMIN_TOKEN_FILE=/run/secrets/admin_token`
+Secrets can also be read from files (e.g. mounted read-only): set `ADMIN_TOKEN_FILE=/run/secrets/admin_token`
 instead of `ADMIN_TOKEN`. The same works for `DATABASE_URL_FILE`.
 
 ## Notes for whoever runs this in production

@@ -14,7 +14,7 @@ instructor**. This page is the short version you keep next to your code.
 | This repo | Click **Use this template** → create **your own public repo** called `tally`. |
 | A VM account | `ssh studentNN@52.147.206.234`, a VM for this project only (same username + password as Sessions 9-13). Your own rootless Docker. |
 | One port | `81NN` (student01 = 8101 ... student15 = 8115). Also in `~/.lab.env` as `APP_PORT`. |
-| A checker | `tally-check` on the VM: the same script the instructor grades with. It checks your running container and its data (scored), then pre-reviews your repo and pipeline (not scored). |
+| A checker | `tally-check` on the VM: the same script the instructor grades with. It checks your running container and its data (scored), then pre-reviews your repo and pipeline (not scored). Also on your **personal report page** (a link from your instructor) with a **Check now** button. |
 
 ## What you build
 
@@ -99,9 +99,10 @@ docker exec tally python -m app.dbtool dump | gzip > ~/backups/tally-$(date +%F-
 # restore one (replaces all polls and votes)
 gunzip -c ~/backups/<file>.sql.gz | docker exec -i tally python -m app.dbtool restore
 
-# tally-check
-tally-check --repo https://github.com/<you>/tally     # until your image carries its source label
-tally-check --review-only --repo https://github.com/<you>/tally   # only the repo + pipeline pre-review
+# tally-check (or press Check now on your personal report page: same script, same score)
+echo https://github.com/<you>/tally > ~/.tally-repo   # once, Day 1: which repo is yours
+tally-check                                           # everything
+tally-check --review-only                             # only the repo + pipeline pre-review
 tally-check --branch my-branch                        # pre-review a branch before you merge it
 ```
 

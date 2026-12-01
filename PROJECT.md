@@ -12,7 +12,7 @@ This page is the short version you keep next to your code.
 | | |
 |---|---|
 | This repo | Click **Use this template** → create **your own public repo** called `tally`. |
-| A VM account | `ssh studentNN@104.211.54.65`, a VM for this project only (same username + password as Sessions 9-13). Your own rootless Docker. |
+| A VM account | `ssh studentNN@52.147.206.234`, a VM for this project only (same username + password as Sessions 9-13). Your own rootless Docker. |
 | One port | `81NN` (student01 = 8101 ... student15 = 8115). Also in `~/.lab.env` as `APP_PORT`. |
 | A checker | `tally-check` on the VM: the same script the instructor grades with. It checks your running stack and database (scored), then pre-reviews your repo and pipeline (not scored). |
 
@@ -131,7 +131,7 @@ then `docker compose up -d --wait`.
 ```markdown
 # tally - <your name>
 - VM user / port: studentNN / 81NN
-- Live: https://104.211.54.65:81NN
+- Live: https://52.147.206.234:81NN
 - Last green pipeline run that deployed: <link>
 - tally-check score: NN/37 (paste the full output below)
 

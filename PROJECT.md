@@ -27,14 +27,12 @@ The Session 9/10 pattern: **one container**, with nginx (the front door) and the
  git push ─► GitHub Actions: test · gitleaks · semgrep · trivy · build · scan ─► registry ─► ssh deploy ─► VM
 ```
 
-You add these files (names are up to you unless marked **exact**):
+You add these files and nothing else (no custom scripts; names are up to you unless marked **exact**):
 
 ```
-Dockerfile                      the image: nginx + web/ + the API
-start.sh                        starts the API, then nginx (makes the TLS certificate first)
+Dockerfile                      the image: nginx + web/ + the API; its CMD starts them (no script file)
 nginx/nginx.conf                the front door
-deploy/deploy.sh                runs the container, named EXACTLY tally (plain docker run)
-.github/workflows/<name>.yml    the pipeline
+.github/workflows/<name>.yml    the pipeline, including the deploy job (docker run --name tally, EXACT name)
 docs/RUNBOOK.md                 how to run, deploy, roll back, rotate the token, back up, restore
 SUBMISSION.md                   EXACT name: your hand-in (template at the bottom of this file)
 ```
@@ -46,11 +44,11 @@ R/P are the pre-review (no points, it shows what the instructor's review will fi
 
 **1. The image**
 - [ ] one image: pinned base (no `latest`), nginx + `web/` + the API, a non-root `USER` [C4], HEALTHCHECK, `.dockerignore`, no pip/build tools in the final image [R1]
-- [ ] no secret in the image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys; the TLS key is made at start-up [C10] [R1]
+- [ ] no secret in the image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys; the TLS key is made at start-up by the `CMD` [C10] [R1]
 - [ ] tagged with the commit SHA [C11], labelled `org.opencontainers.image.source` + `.revision` [D2], built with `GIT_SHA` [D1]
 
-**2. The container (`deploy/deploy.sh`, plain `docker run`)**
-- [ ] named `tally`, running [C1], healthy [C2]; the script waits for healthy before its proof [R2]
+**2. The container (the `docker run` in your deploy job)**
+- [ ] named `tally`, running [C1], healthy [C2]; the deploy job waits for healthy before its proof [R2]
 - [ ] one door: only `-p 81NN:8443` [C3]; the API listens on 127.0.0.1 inside the container
 - [ ] locked down: `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true` [C5]
 - [ ] `--memory` (≤ 512 MB) + `--pids-limit` [C6], `--restart unless-stopped` [C7], `--log-opt max-size` [C9]

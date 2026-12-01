@@ -1,13 +1,16 @@
 """Where polls and votes live.
 
 Two implementations with the same methods:
-  * MemoryStore   - a dict in RAM. For tests and quick hacking on a laptop. Data dies with the process.
-  * PostgresStore - the real thing. All state lives in PostgreSQL; the API itself is stateless.
+  * MemoryStore - a dict in RAM. For tests and quick hacking on a laptop. Data dies with the process.
+  * SqliteStore - the real thing: one SQLite file (DATABASE_URL=sqlite:////data/tally.db).
+                  Put that folder on a docker volume, or the data dies with the container.
 """
 
 import logging
+import os
+import sqlite3
 import threading
-import time
+from contextlib import closing
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -127,22 +130,22 @@ class MemoryStore:
 # --------------------------------------------------------------------------------------------
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS polls (
-    id          BIGSERIAL PRIMARY KEY,
-    question    TEXT        NOT NULL,
-    closed      BOOLEAN     NOT NULL DEFAULT FALSE,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question    TEXT    NOT NULL,
+    closed      INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE TABLE IF NOT EXISTS options (
-    id        BIGSERIAL PRIMARY KEY,
-    poll_id   BIGINT NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
-    position  INT    NOT NULL,
-    label     TEXT   NOT NULL
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    poll_id   INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+    position  INTEGER NOT NULL,
+    label     TEXT    NOT NULL
 );
 CREATE TABLE IF NOT EXISTS votes (
-    poll_id    BIGINT      NOT NULL REFERENCES polls(id)   ON DELETE CASCADE,
-    option_id  BIGINT      NOT NULL REFERENCES options(id) ON DELETE CASCADE,
-    voter_id   TEXT        NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    poll_id    INTEGER NOT NULL REFERENCES polls(id)   ON DELETE CASCADE,
+    option_id  INTEGER NOT NULL REFERENCES options(id) ON DELETE CASCADE,
+    voter_id   TEXT    NOT NULL,
+    created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (poll_id, voter_id)
 );
 CREATE INDEX IF NOT EXISTS options_poll_idx ON options (poll_id);
@@ -161,65 +164,80 @@ GET_POLL_SQL = """
 SELECT p.id, p.question, p.closed, p.created_at,
        (SELECT count(*) FROM votes v WHERE v.poll_id = p.id) AS total_votes
 FROM polls p
-WHERE p.id = %s
+WHERE p.id = ?
+"""
+
+OPTIONS_SQL = """
+SELECT o.id, o.label, count(v.voter_id)
+FROM options o LEFT JOIN votes v ON v.option_id = o.id
+WHERE o.poll_id = ?
+GROUP BY o.id, o.label, o.position
+ORDER BY o.position
 """
 
 
-class PostgresStore:
-    kind = "postgres"
+def sqlite_path(database_url: str) -> str:
+    """sqlite:////data/tally.db -> /data/tally.db (absolute); sqlite:///tally.db -> tally.db (relative)."""
+    if not database_url.startswith("sqlite:///"):
+        raise ValueError("not a sqlite:/// URL")
+    return database_url[len("sqlite:///"):]
+
+
+def _parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+class SqliteStore:
+    """All state lives in ONE file (put it on a docker volume). A new connection per operation:
+    cheap for SQLite and safe with the API's thread pool."""
+
+    kind = "sqlite"
 
     def __init__(self, url: str) -> None:
-        # Imported here so the test suite (memory store) never needs a database driver.
-        import psycopg
-        from psycopg_pool import ConnectionPool, PoolTimeout
-
-        self._psycopg = psycopg
-        self._pool_timeout = PoolTimeout
-        self._url = url
-        self._pool = ConnectionPool(url, min_size=1, max_size=5, open=False, timeout=5, kwargs={"connect_timeout": 3})
+        self.path = sqlite_path(url)
 
     # -- lifecycle ------------------------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=5)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
     def init(self, retries: int = 30) -> None:
-        """Wait for the database (it may still be starting), then create the schema."""
-        last_error: Exception | None = None
-        for attempt in range(1, retries + 1):
-            try:
-                with self._psycopg.connect(self._url, connect_timeout=3, autocommit=True) as conn:
-                    conn.execute("SELECT pg_advisory_lock(7461)")  # one replica migrates at a time
-                    try:
-                        conn.execute(SCHEMA)
-                    finally:
-                        conn.execute("SELECT pg_advisory_unlock(7461)")
-                break
-            except self._psycopg.OperationalError as exc:
-                last_error = exc
-                log.warning("database not reachable yet (attempt %d/%d): %s", attempt, retries, str(exc).strip())
-                time.sleep(1)
-        else:
-            raise StoreUnavailable(f"gave up waiting for the database after {retries} attempts: {last_error}")
-        self._pool.open(wait=True, timeout=10)
-        log.info("connected to PostgreSQL, schema ready")
+        """Create the database file and the tables if they are missing."""
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path))
+            os.makedirs(folder, exist_ok=True)
+            with closing(self._connect()) as conn:
+                conn.execute("PRAGMA journal_mode = WAL")   # readers never block the writer
+                conn.executescript(SCHEMA)
+                conn.commit()
+        except (sqlite3.Error, OSError) as exc:
+            raise StoreUnavailable(f"cannot open the database file {self.path}: {exc}") from exc
+        log.info("SQLite database ready at %s", self.path)
 
     def close(self) -> None:
-        self._pool.close()
+        return None
 
     def _run(self, fn):
         try:
-            with self._pool.connection() as conn:
-                return fn(conn)
-        except (self._psycopg.OperationalError, self._pool_timeout) as exc:
+            with closing(self._connect()) as conn:
+                result = fn(conn)
+                conn.commit()
+                return result
+        except sqlite3.Error as exc:
             raise StoreUnavailable(str(exc)) from exc
 
     def ping(self) -> bool:
         try:
-            return self._run(lambda c: c.execute("SELECT 1").fetchone()[0] == 1)
+            return self._run(lambda c: c.execute("SELECT count(*) FROM polls").fetchone() is not None)
         except StoreUnavailable:
             return False
 
     # -- queries --------------------------------------------------------------------------
     @staticmethod
     def _row_to_summary(row) -> dict:
-        return {"id": row[0], "question": row[1], "closed": row[2], "created_at": row[3], "total_votes": int(row[4])}
+        return {"id": row[0], "question": row[1], "closed": bool(row[2]),
+                "created_at": _parse_time(row[3]), "total_votes": int(row[4])}
 
     def list_polls(self) -> list[dict]:
         rows = self._run(lambda c: c.execute(LIST_POLLS_SQL).fetchall())
@@ -230,12 +248,7 @@ class PostgresStore:
         if row is None:
             return None
         poll = self._row_to_summary(row)
-        opts = conn.execute(
-            """SELECT o.id, o.label, count(v.voter_id)
-               FROM options o LEFT JOIN votes v ON v.option_id = o.id
-               WHERE o.poll_id = %s GROUP BY o.id, o.label, o.position ORDER BY o.position""",
-            (poll_id,),
-        ).fetchall()
+        opts = conn.execute(OPTIONS_SQL, (poll_id,)).fetchall()
         poll["options"] = [{"id": o[0], "label": o[1], "votes": int(o[2])} for o in opts]
         return poll
 
@@ -244,57 +257,44 @@ class PostgresStore:
 
     def create_poll(self, question: str, options: list[str]) -> dict:
         def tx(conn):
-            with conn.transaction():
-                poll_id = conn.execute("INSERT INTO polls (question) VALUES (%s) RETURNING id", (question,)).fetchone()[0]
-                for position, label in enumerate(options):
-                    conn.execute(
-                        "INSERT INTO options (poll_id, position, label) VALUES (%s, %s, %s)", (poll_id, position, label)
-                    )
+            poll_id = conn.execute("INSERT INTO polls (question) VALUES (?)", (question,)).lastrowid
+            conn.executemany(
+                "INSERT INTO options (poll_id, position, label) VALUES (?, ?, ?)",
+                [(poll_id, position, label) for position, label in enumerate(options)],
+            )
             return self._get(conn, poll_id)
 
         return self._run(tx)
 
     def vote(self, poll_id: int, option_id: int, voter_id: str) -> VoteResult:
         def tx(conn):
-            row = conn.execute("SELECT closed FROM polls WHERE id = %s", (poll_id,)).fetchone()
+            row = conn.execute("SELECT closed FROM polls WHERE id = ?", (poll_id,)).fetchone()
             if row is None:
                 return VoteResult.NO_POLL
-            ok = conn.execute("SELECT 1 FROM options WHERE id = %s AND poll_id = %s", (option_id, poll_id)).fetchone()
+            ok = conn.execute("SELECT 1 FROM options WHERE id = ? AND poll_id = ?", (option_id, poll_id)).fetchone()
             if ok is None:
                 return VoteResult.NO_OPTION
             if row[0]:
                 return VoteResult.CLOSED
             cur = conn.execute(
-                "INSERT INTO votes (poll_id, option_id, voter_id) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                "INSERT OR IGNORE INTO votes (poll_id, option_id, voter_id) VALUES (?, ?, ?)",
                 (poll_id, option_id, voter_id),
             )
-            conn.commit()
             return VoteResult.OK if cur.rowcount == 1 else VoteResult.DUPLICATE
 
         return self._run(tx)
 
     def close_poll(self, poll_id: int) -> bool:
-        def tx(conn):
-            cur = conn.execute("UPDATE polls SET closed = TRUE WHERE id = %s", (poll_id,))
-            conn.commit()
-            return cur.rowcount == 1
-
-        return self._run(tx)
+        return self._run(lambda c: c.execute("UPDATE polls SET closed = 1 WHERE id = ?", (poll_id,)).rowcount == 1)
 
     def delete_poll(self, poll_id: int) -> bool:
-        def tx(conn):
-            cur = conn.execute("DELETE FROM polls WHERE id = %s", (poll_id,))
-            conn.commit()
-            return cur.rowcount == 1
-
-        return self._run(tx)
+        return self._run(lambda c: c.execute("DELETE FROM polls WHERE id = ?", (poll_id,)).rowcount == 1)
 
     def stats(self) -> dict:
         def q(conn):
             polls = conn.execute("SELECT count(*) FROM polls").fetchone()[0]
             votes = conn.execute("SELECT count(*) FROM votes").fetchone()[0]
-            version = conn.execute("SHOW server_version").fetchone()[0]
-            return {"polls": int(polls), "votes": int(votes), "postgres": version}
+            return {"polls": int(polls), "votes": int(votes), "sqlite": sqlite3.sqlite_version}
 
         return self._run(q)
 
@@ -302,4 +302,4 @@ class PostgresStore:
 def make_store(database_url: str):
     if database_url.startswith("memory://"):
         return MemoryStore()
-    return PostgresStore(database_url)
+    return SqliteStore(database_url)

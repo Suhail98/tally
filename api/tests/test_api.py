@@ -135,7 +135,7 @@ def test_delete_poll(client, poll):
 
 # ---- the database going away -----------------------------------------------------------------
 class BrokenStore:
-    kind = "postgres"
+    kind = "sqlite"
 
     def init(self, retries=1):
         pass
@@ -149,14 +149,14 @@ class BrokenStore:
     def list_polls(self):
         from app.store import StoreUnavailable
 
-        raise StoreUnavailable("connection refused")
+        raise StoreUnavailable("unable to open database file")
 
 
 def test_healthz_is_503_when_the_database_is_down():
     with build_client(store=BrokenStore()) as c:
         r = c.get("/api/healthz")
         assert r.status_code == 503
-        assert r.json() == {"status": "error", "store": "postgres", "db": "down"}
+        assert r.json() == {"status": "error", "store": "sqlite", "db": "down"}
         assert c.get("/api/polls").status_code == 503
 
 

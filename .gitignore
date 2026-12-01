@@ -18,3 +18,8 @@ certs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# local SQLite databases (they hold real data)
+*.db
+*.db-wal
+*.db-shm

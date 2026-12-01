@@ -85,7 +85,7 @@ def create_app(settings: Settings | None = None, store=None) -> FastAPI:
         return {
             "status": "ok" if up else "error",
             "store": st.kind,
-            "db": ("up" if up else "down") if st.kind == "postgres" else "n/a",
+            "db": ("up" if up else "down") if st.kind == "sqlite" else "n/a",
         }
 
     @app.get("/api/version", tags=["ops"])

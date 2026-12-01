@@ -17,7 +17,7 @@ How the pieces talk to each other:
 
 ```
 browser ──► web server ──► static files from web/        /   /p/<id>   /app.js   /style.css ...
-                     └──► /api/...  ──►  API :8000  ──►  PostgreSQL
+                     └──► /api/...  ──►  API :8000  ──►  SQLite file (DATABASE_URL)
 ```
 
 The browser only ever calls **same-origin** `/api/...`. The API sends no CORS headers, so
@@ -25,7 +25,7 @@ whatever serves `web/` must also forward `/api/` to the API.
 
 ## Run it on your laptop
 
-You need Python 3.14. Docker is handy for a real PostgreSQL.
+You need Python 3.14.
 
 ```bash
 cd api
@@ -33,8 +33,9 @@ python -m venv .venv
 source .venv/bin/activate              # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
 
-# quickest: the in-memory store (everything is gone when you stop it)
-DATABASE_URL=memory:// ADMIN_TOKEN=dev-admin-token-123456 uvicorn app.main:app --reload
+# a real database: one SQLite file (created on first start)
+DATABASE_URL=sqlite:///tally-dev.db ADMIN_TOKEN=dev-admin-token-123456 uvicorn app.main:app --reload
+# or the in-memory store (everything is gone when you stop it): DATABASE_URL=memory://
 ```
 
 In a second terminal, from the repo root:
@@ -46,43 +47,36 @@ python scripts/devserver.py            # open http://127.0.0.1:8080
 `devserver.py` serves `web/`, answers `/p/<id>` with `poll.html` and forwards `/api/` to the API
 on port 8000. It is a convenience for laptops only: no TLS, no limits, no security headers.
 
-With a real PostgreSQL instead of the in-memory store:
-
-```bash
-docker run -d --name tally-pg -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=tally -e POSTGRES_PASSWORD=devpass -e POSTGRES_DB=tally postgres:18-alpine
-
-DATABASE_URL=postgresql://tally:devpass@127.0.0.1:5432/tally \
-ADMIN_TOKEN=dev-admin-token-123456 uvicorn app.main:app --reload
-```
-
 ## Configuration
 
 Everything is configured with environment variables.
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
-| `DATABASE_URL` | yes | | `postgresql://USER:PASSWORD@HOST:5432/DBNAME`. `memory://` = in-memory store (laptops and tests). Keep the password free of `@ : / ? #`, or URL-encode it. |
+| `DATABASE_URL` | yes | | `sqlite:////data/tally.db`: a SQLite file (four slashes = an absolute path; the folder must be writable). `memory://` = in-memory store (laptops and tests). |
 | `ADMIN_TOKEN` | yes | | Bearer token for creating, closing and deleting polls. At least 16 characters: the API refuses to start without one. |
 | `GIT_SHA` | no | `dev` | The commit the API was built from. Shown by `/api/version` and in the page footer. |
 | `DOCS_ENABLED` | no | `true` | Serves the interactive API docs at `/api/docs` and `/api/openapi.json`. |
-| `DB_CONNECT_RETRIES` | no | `30` | At start-up the API waits up to this many seconds for PostgreSQL before giving up. |
 
 Secrets can also be read from files (e.g. mounted read-only): set `ADMIN_TOKEN_FILE=/run/secrets/admin_token`
-instead of `ADMIN_TOKEN`. The same works for `DATABASE_URL_FILE`.
+instead of `ADMIN_TOKEN`.
 
 ## Notes for whoever runs this in production
 
 From the app team, everything we know about how tally behaves:
 
 - **Start command:** from `api/`, with the packages in `api/requirements.txt` installed:
-  `uvicorn app.main:app --host 0.0.0.0 --port 8000`.
-  uvicorn listens on `127.0.0.1` unless you pass `--host`.
-- **Stateless:** all state lives in PostgreSQL. The API can be restarted or replaced at any time.
-- **Schema:** on start-up the API creates its tables if they are missing. There is no separate migration step.
-- **Start-up order:** the API waits for PostgreSQL (see `DB_CONNECT_RETRIES`), then exits with an error if it never came up.
-- **Health:** `GET /api/healthz` returns `200 {"status":"ok","store":"postgres","db":"up"}`, or `503` when the database is unreachable.
-- **Disk:** the API writes nothing to disk. Logs go to stdout/stderr.
+  `uvicorn app.main:app --host 127.0.0.1 --port 8000`.
+  uvicorn listens on `127.0.0.1` unless you pass `--host`: right when the web server runs next to it.
+- **State:** all of it is in ONE file, the SQLite database named by `DATABASE_URL`. Keep that file's folder on
+  persistent storage, or every restart starts empty. The API itself can be restarted or replaced at any time.
+- **Schema:** on start-up the API creates the file and its tables if they are missing. No migration step.
+- **Health:** `GET /api/healthz` returns `200 {"status":"ok","store":"sqlite","db":"up"}`, or `503` when the
+  database file can't be used.
+- **Disk:** the API writes only the database file (and SQLite's `-wal`/`-shm` files next to it). Logs go to stdout/stderr.
+- **Backups:** `python -m app.dbtool dump` writes a consistent SQL dump of the database to stdout while the API
+  keeps running; `python -m app.dbtool restore` reads one from stdin and replaces all polls and votes with it.
+  Both use `DATABASE_URL`.
 - **The front end** is a folder of plain files. The web server has to:
   1. serve the files in `web/`,
   2. answer `/p/<number>` with `web/poll.html` (poll pages are routed in the browser),
@@ -109,13 +103,10 @@ localStorage: one vote per browser per poll.
 
 ```bash
 cd api
-pytest                                             # unit tests, in-memory store, no database needed
-TEST_DATABASE_URL=postgresql://tally:devpass@127.0.0.1:5432/tally pytest   # + PostgreSQL integration tests
+pytest                  # the API on the in-memory store, plus the SQLite store on a temporary file
 ```
-
-The integration tests create and delete their own polls. Point them at a throwaway database.
 
 ## Dependencies
 
 Every version is pinned: `api/requirements.txt` (runtime, direct and transitive) and
-`api/requirements-dev.txt` (adds the test tools). Nothing else is needed at runtime.
+`api/requirements-dev.txt` (adds the test tools). Nothing else is needed at runtime: SQLite comes with Python.

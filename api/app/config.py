@@ -30,7 +30,7 @@ def docs_enabled(env=None) -> bool:
 
 
 def _secret(env, name: str) -> str:
-    """Read NAME, or the file named by NAME_FILE (for Docker/Compose secrets mounted as files)."""
+    """Read NAME, or the file named by NAME_FILE (a secret mounted as a read-only file)."""
     path = env.get(f"{name}_FILE", "").strip()
     if path:
         try:
@@ -47,11 +47,11 @@ def load_settings(env=None) -> Settings:
     database_url = _secret(env, "DATABASE_URL").strip()
     if not database_url:
         raise ConfigError(
-            "DATABASE_URL is not set. Use postgresql://USER:PASSWORD@HOST:5432/DBNAME "
-            "(or memory:// for a throwaway in-memory store on your laptop)."
+            "DATABASE_URL is not set. Use sqlite:////data/tally.db (a file; four slashes = absolute path) "
+            "or memory:// for a throwaway in-memory store on your laptop."
         )
-    if not database_url.startswith(("postgresql://", "postgres://", "memory://")):
-        raise ConfigError("DATABASE_URL must start with postgresql://, postgres:// or memory://")
+    if not database_url.startswith(("sqlite:///", "memory://")):
+        raise ConfigError("DATABASE_URL must start with sqlite:/// or memory://")
 
     admin_token = _secret(env, "ADMIN_TOKEN")
     if len(admin_token) < 16:

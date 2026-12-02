@@ -37,12 +37,12 @@ docs/RUNBOOK.md                 doc: how to set up, deploy, roll back, rotate th
 SUBMISSION.md                   doc, EXACT name: your hand-in (template at the bottom of this file)
 ```
 
-## The checklists: one per file
+## The checklists: Docker, Nginx, CI/CD
 
 `tally-check` IDs are in brackets: run it on the VM as often as you like. F/H/L/C/B/D are scored (33);
 X = bonus lines; R/P are the pre-review (no points, it shows what the instructor's review will find).
 
-**File 1: `Dockerfile`** (+ `.dockerignore`)
+**1. Docker: `Dockerfile` + `.dockerignore`**
 - [ ] pinned base (no `latest`), `api/requirements.txt` installed, no pip/compilers/tests in the final image [R1]
 - [ ] one image: nginx + your `nginx.conf` + `web/` + the API
 - [ ] a `.dockerignore` keeps `.git`, tests, caches and secrets out of the build [R1]
@@ -52,7 +52,7 @@ X = bonus lines; R/P are the pre-review (no points, it shows what the instructor
 - [ ] a `HEALTHCHECK` on `http://127.0.0.1:8080/api/healthz` [C2]
 - [ ] the `CMD` starts the API on 127.0.0.1:8000, then nginx in the foreground; no script file [F1]
 
-**File 2: `nginx/nginx.conf`**
+**2. Nginx: `nginx/nginx.conf`**
 - [ ] runs as your user on a read-only filesystem: `listen 8080`, pid and temp paths in `/tmp` [F1] [R3]
 - [ ] `server_tokens off` [F3]
 - [ ] serves `web/` [F4], `/p/<id>` → `poll.html` [F5], `/api/` → `127.0.0.1:8000` [F6]
@@ -61,19 +61,33 @@ X = bonus lines; R/P are the pre-review (no points, it shows what the instructor
 - [ ] 1 MB body refused with 413 [L1]; writes rate-limited with 429 [L3] without breaking a normal page load [L2]
 - [ ] gzip for text [L4], cache headers on static files [L5]
 
-**File 3: `.github/workflows/ci-cd.yml`**
+**3. CI/CD: `.github/workflows/ci-cd.yml` + its secrets and settings**
 
-*Gates, on every PR and push*
+*A. Once, by hand (brief section 6, "The deploy key")*
+- [ ] deploy key on your laptop: `ssh-keygen -t ed25519 -N "" -C tally-deploy -f tally_deploy`
+- [ ] `tally_deploy.pub` appended to `~/.ssh/authorized_keys` on the VM (folder 700, file 600); your password never goes to GitHub
+- [ ] `ssh-keyscan -t ed25519 <VM IP> > vm_known_hosts`, and `ssh-keygen -lf vm_known_hosts` matches the fingerprint in the brief
+- [ ] Settings → Secrets and variables → Actions → **Secrets**: `VM_SSH_KEY` = the whole `tally_deploy` file, `VM_KNOWN_HOSTS` = the whole `vm_known_hosts` file
+- [ ] same page → **Variables**: `VM_HOST` = the VM IP, `VM_USER` = `studentNN`
+- [ ] delete `tally_deploy` from your repo folder (a committed key fails gitleaks) [R5]
+- [ ] `~/tally/.env` on the VM: `ADMIN_TOKEN` (24+ random characters), `chmod 600`; it stays on the VM [B2]
+- [ ] no registry secret needed: the built-in `GITHUB_TOKEN` pushes to GHCR and lets the VM pull
+
+*B. Triggers and safety*
+- [ ] `on:` push to `main` + every `pull_request` [P1]; top-level `permissions: contents: read`, `packages: write` only where you push [P11]
+- [ ] every `uses:` pinned to a 40-character SHA with `# vX.Y.Z` [P11]; secrets only via `${{ secrets.NAME }}` in `env:`, never echoed
+
+*C. Gates, on every PR and push*
 - [ ] `pytest`, gitleaks on the full history (`fetch-depth: 0`), semgrep, Trivy fs [P1-P5]
 - [ ] a failing gate stops the pipeline: no `|| true`, no `continue-on-error`, no `--exit-code 0` on a gate [P7]
 - [ ] third-party actions pinned to a full commit SHA; `permissions:` least privilege [P11]
 
-*Build, after the gates*
+*D. Build and scan, after the gates*
 - [ ] `--build-arg GIT_SHA=<commit>`, tagged with the commit SHA [C11], labelled `org.opencontainers.image.source` + `.revision` [D2]
 - [ ] Trivy image scan: fixable HIGH/CRITICAL fail the run [P6]
 - [ ] on `main` only: push **the image that was scanned** to GHCR [P8]
 
-*Deploy job, pushes to `main` only*
+*E. Deploy job, pushes to `main` only*
 - [ ] SSH with a **key** (not your password) and a **pinned host key** (no `StrictHostKeyChecking=no`, no `accept-new`, no `ssh-keyscan`) [P9]
 - [ ] pulls the tag it pushed; never rebuilds on the VM [P8]
 - [ ] `docker run --name tally` [C1], only `-p 81NN:8080` [C3], `-v tally-data:/data` [C8], `--env-file ~/tally/.env`, never `-e` [R2]
@@ -81,11 +95,12 @@ X = bonus lines; R/P are the pre-review (no points, it shows what the instructor
 - [ ] `--memory` (≤ 512 MB) + `--pids-limit` [C6], `--restart unless-stopped` [C7], `--log-opt max-size` [C9]
 - [ ] proof: waits for healthy [C2], then health 200 **and** live `/api/version` commit = the deployed commit, or the job fails [P10]
 - [ ] prunes old images: the disk is shared [D4]
-- [ ] what runs on the VM is the latest `main` [D3], and the last run on main is green [P12]
 
-**Not a file in the repo**
-- [ ] `~/tally/.env` on the VM: `ADMIN_TOKEN` (24+ random characters), `chmod 600`, never in git [B2]
+*F. Done when*
+- [ ] what runs on the VM is the latest `main` [D3], and the last run on main is green [P12]
 - [ ] the database file is healthy [B1]; polls survive a restart, a deploy and a VM reboot [B3]
+
+**Plus two Markdown docs**
 - [ ] `docs/RUNBOOK.md`: first-time VM setup, how a deploy works, roll back, rotate `ADMIN_TOKEN` [R4]
 - [ ] no secret anywhere in your git history [R5]; `SUBMISSION.md` filled in [R6]
 - [ ] bonus: a real dump in `~/backups` (folder `chmod 700`), under 7 days old, one restore tried [X1]; nightly from cron [X2]

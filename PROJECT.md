@@ -27,57 +27,68 @@ The Session 9/10 pattern: **one container**, with nginx (the front door) and the
  git push ─► GitHub Actions: test · gitleaks · semgrep · trivy · build · scan ─► registry ─► ssh deploy ─► VM
 ```
 
-You add these files and nothing else (no custom scripts; names are up to you unless marked **exact**):
+You write **three files** (plus `.dockerignore` and two Markdown docs). Nothing else: no scripts, no compose file.
 
 ```
-Dockerfile                      the image: nginx + web/ + the API; its CMD starts them (no script file)
-nginx/nginx.conf                the front door
-.github/workflows/<name>.yml    the pipeline, including the deploy job (docker run --name tally, EXACT name)
-docs/RUNBOOK.md                 how to set up, deploy, roll back, rotate the token
-SUBMISSION.md                   EXACT name: your hand-in (template at the bottom of this file)
+Dockerfile  (+ .dockerignore)   1. the image: nginx + web/ + the API; its CMD starts them (no script file)
+nginx/nginx.conf                2. the front door
+.github/workflows/ci-cd.yml     3. the gates, the build and the deploy job (docker run --name tally, EXACT name)
+docs/RUNBOOK.md                 doc: how to set up, deploy, roll back, rotate the token
+SUBMISSION.md                   doc, EXACT name: your hand-in (template at the bottom of this file)
 ```
 
-## The checklist
+## The checklists: one per file
 
 `tally-check` IDs are in brackets: run it on the VM as often as you like. F/H/L/C/B/D are scored (33);
 X = bonus lines; R/P are the pre-review (no points, it shows what the instructor's review will find).
 
-**1. The image**
-- [ ] one image: pinned base (no `latest`), nginx + `web/` + the API, a non-root `USER` [C4], HEALTHCHECK, `.dockerignore`, no pip/build tools in the final image [R1]
-- [ ] no secret in the image: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys [C10] [R1]
-- [ ] tagged with the commit SHA [C11], labelled `org.opencontainers.image.source` + `.revision` [D2], built with `GIT_SHA` [D1]
+**File 1: `Dockerfile`** (+ `.dockerignore`)
+- [ ] pinned base (no `latest`), `api/requirements.txt` installed, no pip/compilers/tests in the final image [R1]
+- [ ] one image: nginx + your `nginx.conf` + `web/` + the API
+- [ ] a `.dockerignore` keeps `.git`, tests, caches and secrets out of the build [R1]
+- [ ] a non-root `USER`; `/data` belongs to that user [C4]
+- [ ] no secret: no `ENV`/`ARG`/`COPY` of tokens, passwords or keys [C10] [R1]
+- [ ] `ARG GIT_SHA` → `ENV GIT_SHA`, so `/api/version` shows the commit [D1]
+- [ ] a `HEALTHCHECK` on `http://127.0.0.1:8080/api/healthz` [C2]
+- [ ] the `CMD` starts the API on 127.0.0.1:8000, then nginx in the foreground; no script file [F1]
 
-**2. The container (the `docker run` in your deploy job)**
-- [ ] named `tally`, running [C1], healthy [C2]; the deploy job waits for healthy before its proof [R2]
-- [ ] one door: only `-p 81NN:8080` [C3]; the API listens on 127.0.0.1 inside the container
-- [ ] locked down: `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true` [C5]
-- [ ] `--memory` (≤ 512 MB) + `--pids-limit` [C6], `--restart unless-stopped` [C7], `--log-opt max-size` [C9]
-- [ ] the data on the **named** volume: `-v tally-data:/data` [C8]; the database file is healthy [B1]; polls survive a restart and a deploy [B3]
-- [ ] `ADMIN_TOKEN` (24+ random characters) in `~/tally/.env` (`chmod 600`) [B2], passed with `--env-file`, never `-e` [R2]; never in git
-
-**3. The front door (nginx, inside the image)**
-- [ ] nginx answers on your port (plain HTTP, container port 8080) [F1]; `server_tokens off` [F3]
-- [ ] serves `web/` [F4], `/p/<id>` → `poll.html` [F5], `/api/` → the API [F6]
+**File 2: `nginx/nginx.conf`**
+- [ ] runs as your user on a read-only filesystem: `listen 8080`, pid and temp paths in `/tmp` [F1] [R3]
+- [ ] `server_tokens off` [F3]
+- [ ] serves `web/` [F4], `/p/<id>` → `poll.html` [F5], `/api/` → `127.0.0.1:8000` [F6]
 - [ ] `/api/docs` and `/api/openapi.json` not reachable [F7]
 - [ ] on **every** response (pages, `/api/`, static files): nosniff, X-Frame-Options, Referrer-Policy, CSP without `unsafe-inline`, Permissions-Policy [H2-H6] [R3]
 - [ ] 1 MB body refused with 413 [L1]; writes rate-limited with 429 [L3] without breaking a normal page load [L2]
 - [ ] gzip for text [L4], cache headers on static files [L5]
 
-**4. The pipeline (GitHub Actions)**
-- [ ] every PR and push: `pytest`, gitleaks (full history), semgrep, Trivy fs, build the image, Trivy image scan (fixable HIGH/CRITICAL fail the build) [P1-P6]
+**File 3: `.github/workflows/ci-cd.yml`**
+
+*Gates, on every PR and push*
+- [ ] `pytest`, gitleaks on the full history (`fetch-depth: 0`), semgrep, Trivy fs [P1-P5]
 - [ ] a failing gate stops the pipeline: no `|| true`, no `continue-on-error`, no `--exit-code 0` on a gate [P7]
-- [ ] only pushes to `main` deploy, after every gate, and they deploy the **exact image that was scanned** (registry, never a rebuild on the VM) [P8]
-- [ ] SSH with a **key** (not your password) and a **pinned host key** (no `StrictHostKeyChecking=no`, no `accept-new`, no `ssh-keyscan` in the job) [P9]
-- [ ] after deploying, the job proves it: health 200 **and** live `/api/version` commit = the commit being deployed, or the job fails [P10]
-- [ ] third-party actions pinned to a full commit SHA; `permissions:` least privilege; secrets only in GitHub Secrets [P11]
+- [ ] third-party actions pinned to a full commit SHA; `permissions:` least privilege [P11]
+
+*Build, after the gates*
+- [ ] `--build-arg GIT_SHA=<commit>`, tagged with the commit SHA [C11], labelled `org.opencontainers.image.source` + `.revision` [D2]
+- [ ] Trivy image scan: fixable HIGH/CRITICAL fail the run [P6]
+- [ ] on `main` only: push **the image that was scanned** to GHCR [P8]
+
+*Deploy job, pushes to `main` only*
+- [ ] SSH with a **key** (not your password) and a **pinned host key** (no `StrictHostKeyChecking=no`, no `accept-new`, no `ssh-keyscan`) [P9]
+- [ ] pulls the tag it pushed; never rebuilds on the VM [P8]
+- [ ] `docker run --name tally` [C1], only `-p 81NN:8080` [C3], `-v tally-data:/data` [C8], `--env-file ~/tally/.env`, never `-e` [R2]
+- [ ] locked down: `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true` [C5]
+- [ ] `--memory` (≤ 512 MB) + `--pids-limit` [C6], `--restart unless-stopped` [C7], `--log-opt max-size` [C9]
+- [ ] proof: waits for healthy [C2], then health 200 **and** live `/api/version` commit = the deployed commit, or the job fails [P10]
+- [ ] prunes old images: the disk is shared [D4]
 - [ ] what runs on the VM is the latest `main` [D3], and the last run on main is green [P12]
 
-**5. Operations**
+**Not a file in the repo**
+- [ ] `~/tally/.env` on the VM: `ADMIN_TOKEN` (24+ random characters), `chmod 600`, never in git [B2]
+- [ ] the database file is healthy [B1]; polls survive a restart, a deploy and a VM reboot [B3]
 - [ ] `docs/RUNBOOK.md`: first-time VM setup, how a deploy works, roll back, rotate `ADMIN_TOKEN` [R4]
-- [ ] bonus: a real dump in `~/backups` (folder `chmod 700`), under 7 days old, one restore tried [X1]; nightly from cron [X2]
 - [ ] no secret anywhere in your git history [R5]; `SUBMISSION.md` filled in [R6]
-- [ ] survives a VM reboot with no help from you (the instructor reboots on grading day)
-- [ ] your deploy prunes old images: the disk is shared [D4]
+- [ ] bonus: a real dump in `~/backups` (folder `chmod 700`), under 7 days old, one restore tried [X1]; nightly from cron [X2]
 
 ## Cheat sheet: the container + its data
 
